@@ -10,7 +10,7 @@ Built with AI assistance. It does not publish anything.
 
 1. **Product brief**: a form takes the product name, facts, audience and tone.
 2. **Write copy**: Gemini returns an ad headline, an ad description and two captions in a fixed format.
-3. **Quality check**: code checks length limits, banned claims, that the Chinese caption contains Chinese text, and that every number in the copy appears in the product name or facts.
+3. **Quality check**: code checks length limits, - Banned claims are checked in the English copy only.
 4. **Needs a rewrite?**: a failed draft goes back to the model once, with the list of problems.
 5. **Human review**: a person sees the draft and any remaining problems, then approves or rejects it.
 6. **Save to log**: the draft, problems, decision and notes go into an n8n data table.
