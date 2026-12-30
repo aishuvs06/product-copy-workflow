@@ -1,0 +1,537 @@
+{
+  "name": "Product copy with fact check",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write marketing copy for this home appliance.\n\nProduct: {{ $('Product brief').first().json.product_name }}\nAudience: {{ $('Product brief').first().json.audience }}\nTone: {{ $('Product brief').first().json.tone }}\n\nProduct facts:\n{{ $('Product brief').first().json.product_facts }}\n\n{{ $json.feedback ? 'Your last draft had these problems. Fix all of them:\\n' + $json.feedback : '' }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You write marketing copy for a home appliance brand.\nRules:\n- Use only the product facts given. Never add a number, feature, award, price or certification that is not listed.\n- Do not use: best, guaranteed, number one, #1, world-class, perfect, risk-free.\n- ad_headline: at most 30 characters. ad_description: at most 90 characters.\n- social_caption: at most 300 characters, in English.\n- social_caption_zh: the same message in natural Simplified Chinese, adapted rather than translated word for word.\n- The audience tells you who to speak to. It is not a product fact. Never say the product is built, made or designed for that audience, in any language."
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "id": "9e662872-f525-41e4-8e35-d3cf33e16530",
+      "name": "Write copy",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        256,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.8-flash",
+        "options": {
+          "temperature": 0.7
+        }
+      },
+      "id": "1ae77752-f9a2-4419-9f3c-de7e4d95c32c",
+      "name": "Gemini model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        208,
+        240
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "hbv7u6NPisAwZtUl",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"ad_headline\": {\n      \"type\": \"string\"\n    },\n    \"ad_description\": {\n      \"type\": \"string\"\n    },\n    \"social_caption\": {\n      \"type\": \"string\"\n    },\n    \"social_caption_zh\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"ad_headline\",\n    \"ad_description\",\n    \"social_caption\",\n    \"social_caption_zh\"\n  ]\n}"
+      },
+      "id": "c5816a38-2e2e-4f84-9590-901d4c78dcec",
+      "name": "Output format",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Checks the AI copy against the facts typed in the form.\nconst brief = $('Product brief').first().json;\nconst copy = $input.first().json.output;\nconst attempt = $runIndex + 1;\nconst MAX_ATTEMPTS = 2;\n\nconst LIMITS = { ad_headline: 30, ad_description: 90, social_caption: 300 };\nconst BANNED = ['best', 'guaranteed', 'number one', '#1', 'world-class', 'perfect', 'risk-free'];\n\nconst issues = [];\n\n// 1. Length limits\nfor (const [field, max] of Object.entries(LIMITS)) {\n  const length = [...copy[field]].length;\n  if (length > max) issues.push(`${field} is ${length} characters; the limit is ${max}.`);\n}\n\n// 2. Every number in the copy must appear in the brief\nconst numbersIn = (text) => (text.replace(/(\\d),(?=\\d{3})/g, '$1').match(/\\d+(?:\\.\\d+)?/g) || []);\nconst known = new Set(numbersIn(`${brief.product_name} ${brief.product_facts}`));\nfor (const [field, text] of Object.entries(copy)) {\n  for (const n of new Set(numbersIn(text))) {\n    if (!known.has(n)) issues.push(`${field} uses the number ${n}, which is not in the product facts.`);\n  }\n}\n\n// 3. Claims we do not want to make\nfor (const field of ['ad_headline', 'ad_description', 'social_caption']) {\n  for (const word of BANNED) {\n    const escaped = word.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n    if (new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(copy[field])) {\n      issues.push(`${field} uses the banned claim \"${word}\".`);\n    }\n  }\n}\n\n// 4. The Chinese caption must contain Chinese text\nif (!/[\\u4e00-\\u9fff]/.test(copy.social_caption_zh)) issues.push('social_caption_zh is not in Chinese.');\n\n// Build the review page (escaped, so text such as \"<30 dB\" shows correctly)\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst block = (label, text) => `<p><strong>${label}</strong><br>${esc(text).replace(/\\r?\\n/g, '<br>')}</p>`;\nconst review_html = [\n  issues.length\n    ? `<p><strong>Quality check: ${issues.length} problem(s) found</strong></p><ul>${issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`\n    : '<p><strong>Quality check: passed</strong></p>',\n  block('Ad headline', copy.ad_headline),\n  block('Ad description', copy.ad_description),\n  block('Social caption (English)', copy.social_caption),\n  block('Social caption (Chinese)', copy.social_caption_zh),\n  block('Product facts you entered', brief.product_facts),\n].join('');\n\nreturn [{\n  json: {\n    ...copy,\n    issues,\n    attempt,\n    retry: issues.length > 0 && attempt < MAX_ATTEMPTS,\n    feedback: issues.join('\\n'),\n    review_html,\n  },\n}];\n"
+      },
+      "id": "f0388eda-a20a-41f6-8553-2df85d983020",
+      "name": "Quality check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "retry",
+              "leftValue": "={{ $json.retry }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6b07eab9-5433-434a-b5fc-a199e25df4ea",
+      "name": "Needs a rewrite?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "formFields": {
+          "values": [
+            {
+              "fieldType": "html",
+              "html": "{{ $json.review_html }}"
+            },
+            {
+              "fieldLabel": "Decision",
+              "fieldType": "radio",
+              "fieldName": "decision",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Approved"
+                  },
+                  {
+                    "option": "Rejected"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Notes",
+              "fieldType": "textarea",
+              "fieldName": "notes"
+            }
+          ]
+        },
+        "options": {
+          "formTitle": "Review the draft",
+          "buttonLabel": "Save decision"
+        }
+      },
+      "id": "0c497afc-eb09-4c83-988d-6de57a818e33",
+      "name": "Human review",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        1040,
+        96
+      ],
+      "webhookId": "0e631aa9-6a43-4d69-bccc-4ab9a1e4dc6f"
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "Product copy log",
+        "columns": {
+          "column": [
+            {
+              "name": "product"
+            },
+            {
+              "name": "ad_headline"
+            },
+            {
+              "name": "ad_description"
+            },
+            {
+              "name": "social_caption"
+            },
+            {
+              "name": "social_caption_zh"
+            },
+            {
+              "name": "issues"
+            },
+            {
+              "name": "decision"
+            },
+            {
+              "name": "reviewer_notes"
+            },
+            {
+              "name": "attempts",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "d6bbe798-a43e-4a8e-939b-d8dec443e309",
+      "name": "Make sure the log exists",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1264,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Product copy log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "product": "={{ $('Product brief').first().json.product_name }}",
+            "ad_headline": "={{ $('Quality check').first().json.ad_headline }}",
+            "ad_description": "={{ $('Quality check').first().json.ad_description }}",
+            "social_caption": "={{ $('Quality check').first().json.social_caption }}",
+            "social_caption_zh": "={{ $('Quality check').first().json.social_caption_zh }}",
+            "issues": "={{ $('Quality check').first().json.feedback || 'none' }}",
+            "decision": "={{ $('Human review').first().json.decision }}",
+            "reviewer_notes": "={{ $('Human review').first().json.notes || '' }}",
+            "attempts": "={{ $('Quality check').first().json.attempt }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "product",
+              "displayName": "product",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "ad_headline",
+              "displayName": "ad_headline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "ad_description",
+              "displayName": "ad_description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "social_caption",
+              "displayName": "social_caption",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "social_caption_zh",
+              "displayName": "social_caption_zh",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "issues",
+              "displayName": "issues",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "decision",
+              "displayName": "decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "reviewer_notes",
+              "displayName": "reviewer_notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "0f560bce-8da3-4483-a5b4-ead5b207937e",
+      "name": "Save to log",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1488,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "completionTitle": "={{ $('Human review').first().json.decision }}",
+        "completionMessage": "Saved to the Product copy log. Nothing has been published.",
+        "options": {}
+      },
+      "id": "7f1ed593-5cf5-43fd-b9ab-c7302d3fde59",
+      "name": "Done",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.5,
+      "position": [
+        1696,
+        96
+      ],
+      "webhookId": "b7f06f96-fbcd-4d4d-b2b4-cb06fc1d9ace"
+    },
+    {
+      "parameters": {
+        "formTitle": "Product copy request",
+        "formDescription": "Enter the facts. The AI drafts the copy, a check compares it with your facts, and you approve or reject it.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Product name",
+              "fieldName": "product_name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Product facts (one per line)",
+              "fieldType": "textarea",
+              "fieldName": "product_facts",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Audience",
+              "fieldName": "audience",
+              "placeholder": "e.g. first-time homeowners",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Tone",
+              "fieldType": "dropdown",
+              "fieldName": "tone",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Friendly"
+                  },
+                  {
+                    "option": "Premium"
+                  },
+                  {
+                    "option": "Practical"
+                  }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "appendAttribution": false,
+          "buttonLabel": "Write the copy",
+          "path": "product-copy"
+        }
+      },
+      "id": "85ba2053-d329-46f7-858b-78c5c08735de",
+      "name": "Product brief",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.8,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "d3ba6363-9c38-4b91-baff-d68ccf9c52ee"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Write copy": {
+      "main": [
+        [
+          {
+            "node": "Quality check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Write copy",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Output format": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Write copy",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quality check": {
+      "main": [
+        [
+          {
+            "node": "Needs a rewrite?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs a rewrite?": {
+      "main": [
+        [
+          {
+            "node": "Write copy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Human review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Human review": {
+      "main": [
+        [
+          {
+            "node": "Make sure the log exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make sure the log exists": {
+      "main": [
+        [
+          {
+            "node": "Save to log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to log": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Product brief": {
+      "main": [
+        [
+          {
+            "node": "Write copy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ec0d7fe2-62d0-4c01-b658-6fee50f93bb0",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ad4876266cd3d86e3d3e7de7e46c579ba35b765c23abe345f2752e5151d83802"
+  },
+  "nodeGroups": [],
+  "id": "ZYfiykK2vsapGYzL",
+  "tags": []
+}
